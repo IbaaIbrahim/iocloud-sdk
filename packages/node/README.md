@@ -123,6 +123,34 @@ try {
 `TENANT_NOT_FOUND` (not one of your tenants) or `USER_NOT_FOUND` (not a user of
 that tenant). See [Standing context](../../README.md#standing-context).
 
+## Skills, switches and what a user's chat can reach
+
+A skill is an Agent Skills directory the platform stores: a workspace's, which
+every run of the tenant's users sees, or one user's own. Leave `userUuid` out
+for the workspace's; pass it for that user's. A user's backend settings page can
+also switch MCP servers, tools and skills off for that user:
+
+```ts
+const capabilities = await client.listCapabilities({ tenantUuid, userUuid });
+const picker = capabilities.skills.filter((skill) => skill.userInvocable && skill.enabled);
+
+await client.switchOff({ tenantUuid, userUuid, kind: "skill", target: "crm:refunds" });
+await client.switchOn({ tenantUuid, userUuid, kind: "skill", target: "crm:refunds" });
+
+const skill = await client.importSkill({ tenantUuid, userUuid, contents: zipBytes, fileName: "report.zip" });
+const workspaceSkills = await client.listSkills({ tenantUuid });
+await client.updateSkill({ tenantUuid, skillUuid: skill.uuid, status: "disabled" });
+await client.replaceSkill({ tenantUuid, skillUuid: skill.uuid, contents: newZipBytes });
+const zip: Uint8Array = await client.exportSkill({ tenantUuid, skillUuid: skill.uuid });
+await client.deleteSkill({ tenantUuid, skillUuid: skill.uuid });
+```
+
+`contents` is a `Uint8Array`, an `ArrayBuffer` or a string; a `fileName` ending
+in `.md` uploads a `SKILL.md` alone. `updateSkill` sends only the camelCase
+fields you pass and throws a `TypeError` when you pass none. A second import of
+a name the owner has is `409 SKILL_NAME_EXISTS`: replace that skill instead. See
+[Skills, switches and what a user's chat can reach](../../README.md#skills-switches-and-what-a-users-chat-can-reach).
+
 ## Federation: signing your users into IOCloud
 
 Federating means your application acts as a small OIDC issuer — it signs a

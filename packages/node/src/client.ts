@@ -8,6 +8,23 @@ import type { SubjectTokenIssuer } from "./federation.js";
 import { originOf, pathOf, resolveJwksPath } from "./jwks.js";
 import type {
   ActivateTenantSubscriptionInput,
+  Capabilities,
+  CapabilitySwitch,
+  CreateSkillInput,
+  ImportSkillInput,
+  ReachableServer,
+  ReachableSkill,
+  ReachableTool,
+  ReplaceSkillInput,
+  Skill,
+  SkillFile,
+  SkillInput,
+  SkillOwnerInput,
+  SkillUpload,
+  SwitchInput,
+  SwitchKind,
+  UpdateSkillInput,
+  UserReachInput,
   ActivateTenantTopupInput,
   CreateIdentityProviderInput,
   CreateStandingEntryInput,
@@ -60,6 +77,22 @@ const DEFAULT_TOKEN_MAX_AGE_SECONDS = 900;
 // memories, so 50 pages of 100 leaves room for years of retired entries.
 const STANDING_ENTRIES_PAGE_SIZE = 100;
 const STANDING_ENTRIES_MAX_PAGES = 50;
+// listSkills reads the platform's largest page the same way.
+const SKILLS_PAGE_SIZE = 100;
+const SKILLS_MAX_PAGES = 50;
+const SWITCH_KINDS: readonly SwitchKind[] = ["mcp_server", "tool", "skill"];
+// updateSkill's fields, by the input's names and the request's.
+const SKILL_FIELDS = [
+  ["name", "name"],
+  ["description", "description"],
+  ["instructions", "instructions"],
+  ["license", "license"],
+  ["compatibility", "compatibility"],
+  ["metadata", "metadata"],
+  ["allowedTools", "allowed_tools"],
+  ["disallowedTools", "disallowed_tools"],
+  ["status", "status"],
+] as const;
 const DEFAULT_CLAIM_NAMES: SubjectTokenClaimNames = {
   user: "sub",
   tenant: "tenant_id",
@@ -468,6 +501,143 @@ export class IOCloudClient {
   }
 
   /**
+   * What one user's chat can reach: the skills their runs can load, the
+   * partner's MCP servers that serve their application, and the active tools
+   * within their reach, each saying whether the user left it on.
+   *
+   * A host's backend reads this on its user's behalf, for a picker behind the
+   * chat's `/` or a settings page of switches, so the browser never asks the
+   * platform itself. Skills are named as a run names them, which is what the
+   * chat sends as `invoked_skill`.
+   */
+  async listCapabilities(input: UserReachInput): Promise<Capabilities> {
+    const data = await this.partnerRequest(
+      "GET",
+      `/v1/partner/tenants/${input.tenantUuid}/users/${input.userUuid}/capabilities`,
+    );
+    return parseCapabilities(record(data.capabilities ?? {}));
+  }
+
+  /**
+   * Switch an MCP server (every tool of it), a tool or a skill off for one
+   * user's chats. A switch only narrows what the user is offered; switching
+   * off what already is changes nothing. A target that names nothing is
+   * `422 SWITCH_TARGET_INVALID`.
+   */
+  async switchOff(input: SwitchInput): Promise<CapabilitySwitch> {
+    const data = await this.partnerRequest("PUT", switchPath(input));
+    return parseSwitch(record(data.switch));
+  }
+
+  /** Switch an MCP server, a tool or a skill back on for one user. */
+  async switchOn(input: SwitchInput): Promise<CapabilitySwitch> {
+    const data = await this.partnerRequest("DELETE", switchPath(input));
+    return parseSwitch(record(data.switch));
+  }
+
+  /**
+   * List a workspace's skills, or, with `userUuid`, one user's own. Disabled
+   * skills are included. Reads every page, 100 at a time, and stops after 50.
+   */
+  async listSkills(input: SkillOwnerInput): Promise<Skill[]> {
+    const path = skillsPath(input);
+    const skills: Skill[] = [];
+    for (let page = 0; page < SKILLS_MAX_PAGES; page += 1) {
+      const offset = page * SKILLS_PAGE_SIZE;
+      const data = await this.partnerRequest(
+        "GET",
+        `${path}?limit=${SKILLS_PAGE_SIZE}&offset=${offset}`,
+      );
+      const listing = record(data.skills);
+      const items = array(listing.items);
+      skills.push(...items.map((item) => parseSkill(record(item))));
+      const total = integer(record(listing.pagination).total);
+      if (items.length < SKILLS_PAGE_SIZE || skills.length >= total) break;
+    }
+    return skills;
+  }
+
+  /** Read one skill. Another owner's is `404 SKILL_NOT_FOUND`. */
+  async getSkill(input: SkillInput): Promise<Skill> {
+    const data = await this.partnerRequest("GET", `${skillsPath(input)}/${input.skillUuid}`);
+    return parseSkill(record(data.skill));
+  }
+
+  /**
+   * Create a skill with no supporting files, from its `SKILL.md` fields. A name
+   * the owner already has is `409 SKILL_NAME_EXISTS`. A skill with files is
+   * imported whole: {@link importSkill}.
+   */
+  async createSkill(input: CreateSkillInput): Promise<Skill> {
+    const payload: JsonObject = {
+      name: input.name,
+      description: input.description,
+      instructions: input.instructions,
+      metadata: input.metadata ?? {},
+      allowed_tools: input.allowedTools ?? [],
+      disallowed_tools: input.disallowedTools ?? [],
+      status: input.status ?? "active",
+    };
+    if (input.license != null) payload.license = input.license;
+    if (input.compatibility != null) payload.compatibility = input.compatibility;
+    const data = await this.partnerRequest("POST", skillsPath(input), payload);
+    return parseSkill(record(data.skill));
+  }
+
+  /**
+   * Import a skill from its directory: a zip of the folder, or its `SKILL.md`
+   * alone. A name the owner already has is `409 SKILL_NAME_EXISTS`: change one
+   * that exists with {@link replaceSkill}.
+   */
+  async importSkill(input: ImportSkillInput): Promise<Skill> {
+    const form = skillForm(input.contents, input.fileName);
+    form.append("status", input.status ?? "active");
+    const data = await this.partnerUpload("POST", `${skillsPath(input)}/import`, form);
+    return parseSkill(record(data.skill));
+  }
+
+  /**
+   * Change any of a skill's `SKILL.md` fields, or its status; its files stay.
+   * Only the fields given are sent, and at least one is needed.
+   */
+  async updateSkill(input: UpdateSkillInput): Promise<Skill> {
+    const payload: JsonObject = {};
+    for (const [field, key] of SKILL_FIELDS) {
+      const value = input[field];
+      if (value !== undefined) payload[key] = value;
+    }
+    if (Object.keys(payload).length === 0) {
+      throw new TypeError("updateSkill() needs at least one field to change.");
+    }
+    const data = await this.partnerRequest("PATCH", `${skillsPath(input)}/${input.skillUuid}`, payload);
+    return parseSkill(record(data.skill));
+  }
+
+  /**
+   * Replace a skill with an uploaded directory: its `SKILL.md` and every file.
+   * The skill keeps its uuid and status; a file the upload does not hold is
+   * removed. This is how a changed `SKILL.md` reaches the platform.
+   */
+  async replaceSkill(input: ReplaceSkillInput): Promise<Skill> {
+    const data = await this.partnerUpload(
+      "PUT",
+      `${skillsPath(input)}/${input.skillUuid}/archive`,
+      skillForm(input.contents, input.fileName),
+    );
+    return parseSkill(record(data.skill));
+  }
+
+  /** A skill's whole directory as a zip's bytes. */
+  async exportSkill(input: SkillInput): Promise<Uint8Array> {
+    return this.partnerDownload(`${skillsPath(input)}/${input.skillUuid}/archive`);
+  }
+
+  /** Delete a skill and its files. To keep it but take it out of runs, disable it. */
+  async deleteSkill(input: SkillInput): Promise<void> {
+    await this.partnerRequest("DELETE", `${skillsPath(input)}/${input.skillUuid}`);
+  }
+
+  /**
    * Register the partner's own issuer as a trusted identity provider.
    *
    * `applicationUuid` names the application the provider belongs to: a token it
@@ -775,21 +945,63 @@ export class IOCloudClient {
     payload?: JsonObject,
     accessToken?: string,
   ): Promise<JsonObject> {
-    const headers: Record<string, string> = {};
-    if (payload !== undefined) headers["content-type"] = "application/json";
-    if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+    // A GET carries no body; sending one is rejected by some proxies.
+    const init = payload === undefined
+      ? {}
+      : { body: JSON.stringify(payload), headers: { "content-type": "application/json" } };
+    return this.decode(await this.send(method, path, init, accessToken));
+  }
 
-    const response = await this.#fetch(`${this.#baseUrl}${path}`, {
+  /** A partner request that uploads a form, refreshing the partner token once on a 401. */
+  private async partnerUpload(method: string, path: string, form: FormData): Promise<JsonObject> {
+    const send = async (accessToken: string): Promise<JsonObject> =>
+      this.decode(await this.send(method, path, { body: form }, accessToken));
+    try {
+      return await send((await this.issuePartnerToken()).accessToken);
+    } catch (error) {
+      if (!(error instanceof IOCloudAuthenticationError)) throw error;
+      return send((await this.issuePartnerToken(true)).accessToken);
+    }
+  }
+
+  /** A partner `GET` that answers bytes (a skill's zip); an error raises as every request's does. */
+  private async partnerDownload(path: string): Promise<Uint8Array> {
+    const send = async (accessToken: string): Promise<Uint8Array> => {
+      const response = await this.send("GET", path, {}, accessToken);
+      if (!response.ok) await this.decode(response);
+      return new Uint8Array(await response.arrayBuffer());
+    };
+    try {
+      return await send((await this.issuePartnerToken()).accessToken);
+    } catch (error) {
+      if (!(error instanceof IOCloudAuthenticationError)) throw error;
+      return send((await this.issuePartnerToken(true)).accessToken);
+    }
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    init: { body?: BodyInit; headers?: Record<string, string> },
+    accessToken?: string,
+  ): Promise<Response> {
+    const headers: Record<string, string> = { ...(init.headers ?? {}) };
+    if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+    return this.#fetch(`${this.#baseUrl}${path}`, {
       method,
       headers,
-      // A GET carries no body; sending one is rejected by some proxies.
-      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      ...(init.body === undefined ? {} : { body: init.body }),
       signal: AbortSignal.timeout(this.#timeoutMs),
     });
+  }
+
+  /** A response's `data`, or the platform's error raised: 401 an authentication error, else an API error. */
+  private async decode(response: Response): Promise<JsonObject> {
     const text = await response.text();
     const body = parseJsonObject(text);
 
     if (response.ok) return record(body.data ?? body);
+
 
     const ErrorType = response.status === 401
       ? IOCloudAuthenticationError
@@ -1047,6 +1259,115 @@ function standingContextPath(input: {
   return userUuid === null
     ? `/v1/partner/tenants/${input.tenantUuid}/standing-context`
     : `/v1/partner/tenants/${input.tenantUuid}/users/${userUuid}/standing-context`;
+}
+
+/** The workspace's skills, or the user's own when a user is named. */
+function skillsPath(input: SkillOwnerInput): string {
+  const userUuid = input.userUuid ?? null;
+  return userUuid === null
+    ? `/v1/partner/tenants/${input.tenantUuid}/skills`
+    : `/v1/partner/tenants/${input.tenantUuid}/users/${userUuid}/skills`;
+}
+
+/**
+ * One switch's path: the target encoded a segment at a time, since a server's
+ * skill (`<server>:<path>`) may hold `/`, which the platform's route keeps.
+ */
+function switchPath(input: SwitchInput): string {
+  if (!SWITCH_KINDS.includes(input.kind)) {
+    throw new TypeError(`kind must be one of ${SWITCH_KINDS.join(", ")}.`);
+  }
+  const target = input.target.trim().split("/").map(encodeURIComponent).join("/");
+  return `/v1/partner/tenants/${input.tenantUuid}/users/${input.userUuid}/switches/${input.kind}/${target}`;
+}
+
+/** A form holding the skill's directory as `file`. */
+function skillForm(contents: SkillUpload, fileName = "skill.zip"): FormData {
+  // A copy of a view is backed by a plain ArrayBuffer, which a Blob takes.
+  const part: BlobPart = typeof contents === "string" || contents instanceof ArrayBuffer
+    ? contents
+    : new Uint8Array(contents);
+  const form = new FormData();
+  form.append("file", new Blob([part]), fileName);
+  return form;
+}
+
+function parseCapabilities(payload: JsonObject): Capabilities {
+  return {
+    skills: array(payload.skills ?? []).map((skill) => parseReachableSkill(record(skill))),
+    mcpServers: array(payload.mcp_servers ?? []).map((server) => parseReachableServer(record(server))),
+    tools: array(payload.tools ?? []).map((tool) => parseReachableTool(record(tool))),
+  };
+}
+
+function parseReachableSkill(payload: JsonObject): ReachableSkill {
+  return {
+    name: string(payload.name),
+    description: typeof payload.description === "string" ? payload.description : "",
+    scope: string(payload.scope) as ReachableSkill["scope"],
+    source: string(payload.source) as ReachableSkill["source"],
+    userInvocable: payload.user_invocable !== false,
+    modelInvocable: payload.model_invocable !== false,
+    enabled: payload.enabled !== false,
+    server: nullableString(payload.server),
+  };
+}
+
+function parseReachableServer(payload: JsonObject): ReachableServer {
+  return { uuid: string(payload.uuid), name: string(payload.name), enabled: payload.enabled !== false };
+}
+
+function parseReachableTool(payload: JsonObject): ReachableTool {
+  return {
+    uuid: string(payload.uuid),
+    slug: string(payload.slug),
+    name: string(payload.name),
+    description: typeof payload.description === "string" ? payload.description : "",
+    enabled: payload.enabled !== false,
+    server: nullableString(payload.server),
+    serverUuid: nullableString(payload.server_uuid),
+  };
+}
+
+function parseSwitch(payload: JsonObject): CapabilitySwitch {
+  return {
+    kind: string(payload.kind) as SwitchKind,
+    target: string(payload.target),
+    enabled: payload.enabled === true,
+  };
+}
+
+function parseSkillFile(payload: JsonObject): SkillFile {
+  return {
+    path: string(payload.path),
+    size: integer(payload.size),
+    sha256: string(payload.sha256),
+    mediaType: string(payload.media_type),
+  };
+}
+
+function parseSkill(payload: JsonObject): Skill {
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+  return {
+    uuid: string(payload.uuid),
+    scope: string(payload.scope),
+    name: string(payload.name),
+    description: string(payload.description),
+    instructions: typeof payload.instructions === "string" ? payload.instructions : "",
+    license: nullableString(payload.license),
+    compatibility: nullableString(payload.compatibility),
+    metadata: Object.fromEntries(
+      Object.entries(isJsonObject(payload.metadata) ? payload.metadata : {}).map(([k, v]) => [k, String(v)]),
+    ),
+    allowedTools: strings(payload.allowed_tools),
+    disallowedTools: strings(payload.disallowed_tools),
+    frontmatter: isJsonObject(payload.frontmatter) ? payload.frontmatter : {},
+    status: string(payload.status) as Skill["status"],
+    applicationUuid: nullableString(payload.application_uuid),
+    files: array(payload.files ?? []).map((file) => parseSkillFile(record(file))),
+    createdAt: new Date(string(payload.created_at)),
+    updatedAt: new Date(string(payload.updated_at)),
+  };
 }
 
 /** A validation error's `error.fields`: each field path and its messages. */

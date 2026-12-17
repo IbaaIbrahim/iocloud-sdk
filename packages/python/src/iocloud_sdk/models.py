@@ -676,3 +676,200 @@ class StandingEntry:
             created_at=_datetime(payload["created_at"]),
             updated_at=_datetime(payload["updated_at"]),
         )
+
+
+#: What a user can switch off for themselves (platform ADR-024 §7, 2026-12-17).
+SWITCH_KINDS = ("mcp_server", "tool", "skill")
+
+
+@dataclass(frozen=True, slots=True)
+class ReachableSkill:
+    """One skill a user's chat runs can load.
+
+    ``name`` is how a run and a typed ``/name`` name it: a stored skill's name,
+    or an MCP server's as ``<server>:<skill>``. ``source`` is ``"mine"`` for the
+    user's own skill and ``"system"`` for one given to them. A picker shows the
+    skills that are ``user_invocable`` and ``enabled``.
+    """
+
+    name: str
+    description: str
+    scope: str
+    source: str
+    user_invocable: bool
+    model_invocable: bool
+    enabled: bool
+    server: str | None
+
+    @property
+    def is_mine(self) -> bool:
+        return self.source == "mine"
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "ReachableSkill":
+        server = payload.get("server")
+        return cls(
+            name=str(payload["name"]),
+            description=str(payload.get("description") or ""),
+            scope=str(payload["scope"]),
+            source=str(payload["source"]),
+            user_invocable=payload.get("user_invocable") is not False,
+            model_invocable=payload.get("model_invocable") is not False,
+            enabled=payload.get("enabled") is not False,
+            server=str(server) if server is not None else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReachableServer:
+    """One of the partner's MCP servers that serves the user's application."""
+
+    uuid: UUID
+    name: str
+    enabled: bool
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "ReachableServer":
+        return cls(
+            uuid=UUID(str(payload["uuid"])),
+            name=str(payload["name"]),
+            enabled=payload.get("enabled") is not False,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReachableTool:
+    """One active tool within the user's reach; the plans and the partner may still not offer it.
+
+    ``description`` is its first 500 characters.
+    """
+
+    uuid: UUID
+    slug: str
+    name: str
+    description: str
+    enabled: bool
+    server: str | None
+    server_uuid: UUID | None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "ReachableTool":
+        server = payload.get("server")
+        server_uuid = payload.get("server_uuid")
+        return cls(
+            uuid=UUID(str(payload["uuid"])),
+            slug=str(payload["slug"]),
+            name=str(payload["name"]),
+            description=str(payload.get("description") or ""),
+            enabled=payload.get("enabled") is not False,
+            server=str(server) if server is not None else None,
+            server_uuid=UUID(str(server_uuid)) if server_uuid else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Capabilities:
+    """What one user's chat can reach, each item saying whether the user left it on."""
+
+    skills: list[ReachableSkill]
+    mcp_servers: list[ReachableServer]
+    tools: list[ReachableTool]
+
+    def invocable_skills(self) -> list[ReachableSkill]:
+        """The skills a picker offers: those the user may invoke and left on."""
+        return [skill for skill in self.skills if skill.user_invocable and skill.enabled]
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "Capabilities":
+        return cls(
+            skills=[ReachableSkill.from_payload(item) for item in payload.get("skills") or []],
+            mcp_servers=[ReachableServer.from_payload(item) for item in payload.get("mcp_servers") or []],
+            tools=[ReachableTool.from_payload(item) for item in payload.get("tools") or []],
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilitySwitch:
+    """One switch as it now stands, its target as the platform stored it."""
+
+    kind: str
+    target: str
+    enabled: bool
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "CapabilitySwitch":
+        return cls(kind=str(payload["kind"]), target=str(payload["target"]), enabled=bool(payload["enabled"]))
+
+
+@dataclass(frozen=True, slots=True)
+class SkillFile:
+    """One of a skill's supporting files, never its bytes."""
+
+    path: str
+    size: int
+    sha256: str
+    media_type: str
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "SkillFile":
+        return cls(
+            path=str(payload["path"]),
+            size=int(payload["size"]),
+            sha256=str(payload["sha256"]),
+            media_type=str(payload["media_type"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Skill:
+    """An Agent Skills directory stored on the platform.
+
+    ``scope`` is ``"tenant"`` for a workspace's skill and ``"user"`` for one
+    user's own; ``instructions`` is the ``SKILL.md`` body; ``frontmatter`` every
+    other ``SKILL.md`` field. ``status`` is ``"active"`` or ``"disabled"``.
+    """
+
+    uuid: UUID
+    scope: str
+    name: str
+    description: str
+    instructions: str
+    license: str | None
+    compatibility: str | None
+    metadata: dict[str, str]
+    allowed_tools: list[str]
+    disallowed_tools: list[str]
+    frontmatter: dict[str, Any]
+    status: str
+    application_uuid: UUID | None
+    files: list[SkillFile]
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "active"
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "Skill":
+        application = payload.get("application_uuid")
+        license_ = payload.get("license")
+        compatibility = payload.get("compatibility")
+        return cls(
+            uuid=UUID(str(payload["uuid"])),
+            scope=str(payload["scope"]),
+            name=str(payload["name"]),
+            description=str(payload["description"]),
+            instructions=str(payload.get("instructions") or ""),
+            license=str(license_) if license_ is not None else None,
+            compatibility=str(compatibility) if compatibility is not None else None,
+            metadata={str(k): str(v) for k, v in (payload.get("metadata") or {}).items()},
+            allowed_tools=[str(rule) for rule in payload.get("allowed_tools") or []],
+            disallowed_tools=[str(rule) for rule in payload.get("disallowed_tools") or []],
+            frontmatter=dict(payload.get("frontmatter") or {}),
+            status=str(payload["status"]),
+            application_uuid=UUID(str(application)) if application else None,
+            files=[SkillFile.from_payload(item) for item in payload.get("files") or []],
+            created_at=_datetime(payload["created_at"]),
+            updated_at=_datetime(payload["updated_at"]),
+        )

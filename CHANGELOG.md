@@ -5,12 +5,33 @@ independently, so entries identify the affected packages.
 
 ## Unreleased
 
+### Added — skills, switches and a user's reach (all three packages)
+
+The platform's partner API gained a user's skills, what their chat can reach,
+and their switches (AI-EcoSystem ADR-024 §7, amendment of 2026-12-17), so a
+host's backend can serve a skill picker and a settings page without the browser
+calling the platform.
+
+- `list_capabilities` / `listCapabilities`: the skills a user's runs can load
+  (with who may invoke each and whether the user left it on), your MCP servers
+  for their application, and the tools within their reach; `Capabilities`,
+  `ReachableSkill`, `ReachableServer`, `ReachableTool`.
+- `switch_off` / `switch_on` (`switchOff` / `switchOn`): switch an MCP server, a
+  tool or a skill off for one user, and back on; `CapabilitySwitch`. The target
+  is percent-encoded a segment at a time, so a server's skill may hold `/`.
+- The skill calls, for a workspace or, with a user, that user's own:
+  `list_skills`, `get_skill`, `create_skill`, `import_skill` (a zip, or a
+  `SKILL.md` alone, uploaded as a form), `update_skill`, `replace_skill`,
+  `export_skill` (the zip's bytes) and `delete_skill`; `Skill`, `SkillFile`.
+- Laravel: the JSON error handling moved into one private `decoded()`, shared
+  with the new upload and download requests; nothing a caller sees changed.
+
+### Changed — external ids
+
 Documentation only, for all three packages: no code changed. The platform now
 takes your own ids wherever a partner-token call names a tenant or a user
 (AI-EcoSystem ADR-022, 2026-10-26), and the packages already send the value as
 the string you pass.
-
-### Changed
 
 - Every `tenant_uuid` / `user_uuid` argument of a partner-token call
   (`tenantUuid` / `userUuid` in Node and Laravel) may be the `external_id` you

@@ -461,6 +461,232 @@ paths:
           $ref: '#/components/responses/StandingEntryNotFound'
         default:
           $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/capabilities:
+    description: >-
+      What one user's chat can reach (ADR-024 §7, amendment of 2026-12-17): the
+      skills their runs can load, your MCP servers that serve their
+      application, and the active tools within their reach, each saying
+      whether the user left it on. Read it on your user's behalf for a picker
+      behind the chat's "/" or a settings page of switches.
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+      - $ref: '#/components/parameters/PartnerUserUuid'
+    get:
+      operationId: listCapabilities
+      summary: List what one user's chat can reach.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Listed (CAPABILITIES_LISTED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilitiesResponse'
+        '401':
+          $ref: '#/components/responses/AuthenticationError'
+        default:
+          $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/switches/{kind}/{target}:
+    description: >-
+      One thing a user switched off for their own chats. A switch only narrows
+      what the user is offered; your settings and the plans decide the rest.
+      Both verbs are idempotent and audited on the user. The target is encoded
+      a segment at a time: a server's skill (<server>:<path>) may hold "/".
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+      - $ref: '#/components/parameters/PartnerUserUuid'
+      - $ref: '#/components/parameters/SwitchKind'
+      - $ref: '#/components/parameters/SwitchTarget'
+    put:
+      operationId: switchOff
+      summary: Switch an MCP server, a tool or a skill off for the user.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Switched off (CAPABILITY_SWITCHED_OFF).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilitySwitchResponse'
+        '401':
+          $ref: '#/components/responses/AuthenticationError'
+        '422':
+          description: The target names nothing a user can switch off (SWITCH_TARGET_INVALID).
+        default:
+          $ref: '#/components/responses/ApiError'
+    delete:
+      operationId: switchOn
+      summary: Switch it back on for the user.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Switched on (CAPABILITY_SWITCHED_ON).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilitySwitchResponse'
+        '401':
+          $ref: '#/components/responses/AuthenticationError'
+        default:
+          $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/skills:
+    description: >-
+      A workspace's skills (ADR-024 §6): Agent Skills directories every run of
+      the tenant's users sees. The same endpoints serve one user's own skills
+      under /v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/skills.
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+    get:
+      operationId: listSkills
+      summary: List the workspace's skills, disabled ones included, by name.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/StandingEntriesLimit'
+        - $ref: '#/components/parameters/StandingEntriesOffset'
+      responses:
+        '200':
+          description: Listed (SKILLS_LISTED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillListResponse'
+        default:
+          $ref: '#/components/responses/ApiError'
+    post:
+      operationId: createSkill
+      summary: Create a skill with no supporting files, from its SKILL.md fields.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSkillRequest'
+      responses:
+        '201':
+          description: Created (SKILL_CREATED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillResponse'
+        '409':
+          description: The owner already has a skill of that name (SKILL_NAME_EXISTS).
+        default:
+          $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/skills/import:
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+    post:
+      operationId: importSkill
+      summary: Import a skill from its directory, a zip, or its SKILL.md alone.
+      description: A name the owner already has is 409 SKILL_NAME_EXISTS; replace that skill instead.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SkillUpload'
+      responses:
+        '201':
+          description: Imported (SKILL_CREATED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillResponse'
+        default:
+          $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/skills/{skill_uuid}:
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+      - $ref: '#/components/parameters/SkillUuid'
+    get:
+      operationId: getSkill
+      summary: Read one skill; another owner's is 404 SKILL_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillResponse'
+        default:
+          $ref: '#/components/responses/ApiError'
+    patch:
+      operationId: updateSkill
+      summary: Change any of a skill's SKILL.md fields, or its status; its files stay.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSkillRequest'
+      responses:
+        '200':
+          description: Updated (SKILL_UPDATED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillResponse'
+        default:
+          $ref: '#/components/responses/ApiError'
+    delete:
+      operationId: deleteSkill
+      summary: Delete a skill and its files.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Deleted (SKILL_DELETED).
+        default:
+          $ref: '#/components/responses/ApiError'
+  /v1/partner/tenants/{tenant_uuid}/skills/{skill_uuid}/archive:
+    parameters:
+      - $ref: '#/components/parameters/TenantUuid'
+      - $ref: '#/components/parameters/SkillUuid'
+    get:
+      operationId: exportSkill
+      summary: The skill's whole directory as a zip.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The zip.
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        default:
+          $ref: '#/components/responses/ApiError'
+    put:
+      operationId: replaceSkill
+      summary: Replace the skill with an uploaded directory; it keeps its uuid and status.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SkillUpload'
+      responses:
+        '200':
+          description: Replaced (SKILL_UPDATED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillResponse'
+        default:
+          $ref: '#/components/responses/ApiError'
   /v1/partner/plans/tenant:
     get:
       operationId: listTenantPlans
@@ -984,6 +1210,24 @@ components:
       name: offset
       in: query
       schema: { type: integer, minimum: 0, default: 0 }
+    SkillUuid:
+      name: skill_uuid
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SwitchKind:
+      name: kind
+      in: path
+      required: true
+      schema: { type: string, enum: [mcp_server, tool, skill] }
+    SwitchTarget:
+      name: target
+      in: path
+      required: true
+      description: >-
+        A server's or a tool's uuid, or a skill's name as listCapabilities
+        lists it (a stored skill's, or <server>:<skill>, which may hold "/").
+      schema: { type: string, minLength: 1, maxLength: 512 }
   responses:
     AuthenticationError:
       description: Authentication failed.
@@ -1796,6 +2040,189 @@ components:
         keys:
           type: array
           items: { $ref: '#/components/schemas/JsonWebKey' }
+    ReachableSkill:
+      type: object
+      required: [name, description, scope, source, user_invocable, model_invocable, enabled]
+      properties:
+        name:
+          type: string
+          description: As a run and a typed /name name it, a stored skill's name or <server>:<skill>.
+        description: { type: string }
+        scope: { type: string, enum: [platform, partner, tenant, user, mcp_server] }
+        source: { type: string, enum: [mine, system] }
+        user_invocable: { type: boolean, description: 'A picker, or a typed /name, may invoke it.' }
+        model_invocable: { type: boolean, description: The model may load it on its own. }
+        enabled: { type: boolean, description: The user left it on. }
+        server: { type: string, nullable: true }
+    ReachableServer:
+      type: object
+      required: [uuid, name, enabled]
+      properties:
+        uuid: { type: string, format: uuid }
+        name: { type: string }
+        enabled: { type: boolean }
+    ReachableTool:
+      type: object
+      required: [uuid, slug, name, description, enabled]
+      properties:
+        uuid: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string, description: Its first 500 characters. }
+        enabled: { type: boolean, description: The user left it and its server on. }
+        server: { type: string, nullable: true }
+        server_uuid: { type: string, format: uuid, nullable: true }
+    CapabilitiesResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [capabilities]
+          properties:
+            capabilities:
+              type: object
+              required: [skills, mcp_servers, tools]
+              properties:
+                skills:
+                  type: array
+                  items: { $ref: '#/components/schemas/ReachableSkill' }
+                mcp_servers:
+                  type: array
+                  items: { $ref: '#/components/schemas/ReachableServer' }
+                tools:
+                  type: array
+                  items: { $ref: '#/components/schemas/ReachableTool' }
+    CapabilitySwitchResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [switch]
+          properties:
+            switch:
+              type: object
+              required: [kind, target, enabled]
+              properties:
+                kind: { type: string, enum: [mcp_server, tool, skill] }
+                target: { type: string }
+                enabled: { type: boolean }
+    SkillFile:
+      type: object
+      required: [path, size, sha256, media_type]
+      properties:
+        path: { type: string }
+        size: { type: integer }
+        sha256: { type: string }
+        media_type: { type: string }
+    Skill:
+      type: object
+      required: [uuid, scope, name, description, instructions, metadata, allowed_tools, disallowed_tools, frontmatter, status, files, created_at, updated_at]
+      properties:
+        uuid: { type: string, format: uuid }
+        scope: { type: string, enum: [platform, partner, tenant, user] }
+        name: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 1024 }
+        instructions: { type: string, description: The SKILL.md body. }
+        license: { type: string, nullable: true }
+        compatibility: { type: string, nullable: true }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+        allowed_tools:
+          type: array
+          items: { type: string }
+        disallowed_tools:
+          type: array
+          items: { type: string }
+        frontmatter:
+          type: object
+          description: Every other SKILL.md field, such as user-invocable and disable-model-invocation.
+        status: { type: string, enum: [active, disabled] }
+        application_uuid: { type: string, format: uuid, nullable: true }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/SkillFile' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SkillResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [skill]
+          properties:
+            skill: { $ref: '#/components/schemas/Skill' }
+    SkillListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [skills]
+          properties:
+            skills:
+              type: object
+              required: [items, pagination]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Skill' }
+                pagination: { $ref: '#/components/schemas/StandingEntryPagination' }
+    CreateSkillRequest:
+      type: object
+      required: [name, description, instructions]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 1024 }
+        instructions: { type: string }
+        license: { type: string, nullable: true }
+        compatibility: { type: string, nullable: true }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+        allowed_tools:
+          type: array
+          items: { type: string }
+        disallowed_tools:
+          type: array
+          items: { type: string }
+        status: { type: string, enum: [active, disabled], default: active }
+    UpdateSkillRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 1024 }
+        instructions: { type: string }
+        license: { type: string, nullable: true }
+        compatibility: { type: string, nullable: true }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+        allowed_tools:
+          type: array
+          items: { type: string }
+        disallowed_tools:
+          type: array
+          items: { type: string }
+        status: { type: string, enum: [active, disabled] }
+    SkillUpload:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The skill's directory as a zip, or its SKILL.md alone.
+        status:
+          type: string
+          enum: [active, disabled]
+          description: Import only; defaults to active.
     StandingEntry:
       type: object
       required:

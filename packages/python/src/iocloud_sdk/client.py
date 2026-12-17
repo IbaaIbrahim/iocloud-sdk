@@ -2,6 +2,7 @@ import warnings
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Optional, Sequence
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -14,10 +15,14 @@ from .exceptions import (
     IOCloudTokenExchangeError,
 )
 from .models import (
+    SWITCH_KINDS,
+    Capabilities,
+    CapabilitySwitch,
     FederatedSession,
     IdentityProvider,
     PartnerToken,
     PlanSubscription,
+    Skill,
     StandingEntry,
     SubjectTokenClaimNames,
     Tenant,
@@ -47,6 +52,21 @@ _DEFAULT_TOKEN_MAX_AGE_SECONDS = 900
 # memories, so 50 pages of 100 leaves room for years of retired entries.
 _STANDING_ENTRIES_PAGE_SIZE = 100
 _STANDING_ENTRIES_MAX_PAGES = 50
+# list_skills reads the platform's largest page the same way.
+_SKILLS_PAGE_SIZE = 100
+_SKILLS_MAX_PAGES = 50
+# update_skill's fields: the request's own names.
+_SKILL_FIELDS = (
+    "name",
+    "description",
+    "instructions",
+    "license",
+    "compatibility",
+    "metadata",
+    "allowed_tools",
+    "disallowed_tools",
+    "status",
+)
 
 
 class _Unset(Enum):
@@ -559,6 +579,191 @@ class IOCloudClient:
             "DELETE", f"{_standing_context_path(tenant_uuid, user_uuid)}/{entry_uuid}"
         )
 
+    def list_capabilities(self, tenant_uuid: UUID | str, user_uuid: UUID | str) -> Capabilities:
+        """What one user's chat can reach, each item saying whether the user left it on.
+
+        The skills their runs can load, the partner's MCP servers that serve
+        their application, and the active tools within their reach. A host's
+        backend reads this on its user's behalf, for a picker behind the chat's
+        ``/`` (:meth:`Capabilities.invocable_skills`) or a settings page of
+        switches. Skills are named as a run names them: a stored skill's name,
+        or an MCP server's as ``<server>:<skill>``.
+        """
+        data = self._partner_request(
+            "GET", f"/v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/capabilities"
+        )
+        return Capabilities.from_payload(data.get("capabilities") or {})
+
+    def switch_off(
+        self, tenant_uuid: UUID | str, user_uuid: UUID | str, *, kind: str, target: str
+    ) -> CapabilitySwitch:
+        """Switch an MCP server (every tool of it), a tool or a skill off for one user.
+
+        A switch only narrows what the user is offered; switching off what
+        already is changes nothing. ``kind`` is ``"mcp_server"``, ``"tool"`` or
+        ``"skill"``; ``target`` the server's or the tool's uuid, or the skill's
+        name as :meth:`list_capabilities` lists it. A target that names nothing
+        is ``422 SWITCH_TARGET_INVALID``.
+        """
+        data = self._partner_request("PUT", _switch_path(tenant_uuid, user_uuid, kind, target))
+        return CapabilitySwitch.from_payload(data["switch"])
+
+    def switch_on(
+        self, tenant_uuid: UUID | str, user_uuid: UUID | str, *, kind: str, target: str
+    ) -> CapabilitySwitch:
+        """Switch an MCP server, a tool or a skill back on for one user."""
+        data = self._partner_request("DELETE", _switch_path(tenant_uuid, user_uuid, kind, target))
+        return CapabilitySwitch.from_payload(data["switch"])
+
+    def list_skills(
+        self, tenant_uuid: UUID | str, *, user_uuid: UUID | str | None = None
+    ) -> list[Skill]:
+        """List a workspace's skills, or, with ``user_uuid``, one user's own.
+
+        Disabled skills are included. Reads every page, 100 at a time, and
+        stops after 50 pages.
+        """
+        path = _skills_path(tenant_uuid, user_uuid)
+        skills: list[Skill] = []
+        for page in range(_SKILLS_MAX_PAGES):
+            data = self._partner_request(
+                "GET",
+                path,
+                params={"limit": _SKILLS_PAGE_SIZE, "offset": page * _SKILLS_PAGE_SIZE},
+            )
+            listing = data.get("skills") or {}
+            items = listing.get("items") or []
+            skills.extend(Skill.from_payload(item) for item in items)
+            total = int((listing.get("pagination") or {}).get("total", 0))
+            if len(items) < _SKILLS_PAGE_SIZE or len(skills) >= total:
+                break
+        return skills
+
+    def get_skill(
+        self, tenant_uuid: UUID | str, skill_uuid: UUID | str, *, user_uuid: UUID | str | None = None
+    ) -> Skill:
+        """Read one skill. Another owner's is ``404 SKILL_NOT_FOUND``."""
+        data = self._partner_request("GET", f"{_skills_path(tenant_uuid, user_uuid)}/{skill_uuid}")
+        return Skill.from_payload(data["skill"])
+
+    def create_skill(
+        self,
+        tenant_uuid: UUID | str,
+        *,
+        name: str,
+        description: str,
+        instructions: str,
+        user_uuid: UUID | str | None = None,
+        license: str | None = None,
+        compatibility: str | None = None,
+        metadata: dict[str, str] | None = None,
+        allowed_tools: Sequence[str] = (),
+        disallowed_tools: Sequence[str] = (),
+        status: str = "active",
+    ) -> Skill:
+        """Create a skill with no supporting files, from its ``SKILL.md`` fields.
+
+        A name the owner already has is ``409 SKILL_NAME_EXISTS``. A skill with
+        files is imported whole: :meth:`import_skill`.
+        """
+        payload: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "instructions": instructions,
+            "metadata": dict(metadata or {}),
+            "allowed_tools": list(allowed_tools),
+            "disallowed_tools": list(disallowed_tools),
+            "status": status,
+        }
+        if license is not None:
+            payload["license"] = license
+        if compatibility is not None:
+            payload["compatibility"] = compatibility
+        data = self._partner_request("POST", _skills_path(tenant_uuid, user_uuid), json=payload)
+        return Skill.from_payload(data["skill"])
+
+    def import_skill(
+        self,
+        tenant_uuid: UUID | str,
+        contents: bytes,
+        *,
+        file_name: str = "skill.zip",
+        user_uuid: UUID | str | None = None,
+        status: str = "active",
+    ) -> Skill:
+        """Import a skill from its directory: a zip of the folder, or its ``SKILL.md`` alone.
+
+        A name the owner already has is ``409 SKILL_NAME_EXISTS``: change one
+        that exists with :meth:`replace_skill`.
+        """
+        data = self._partner_upload(
+            "POST",
+            f"{_skills_path(tenant_uuid, user_uuid)}/import",
+            contents=contents,
+            file_name=file_name,
+            fields={"status": status},
+        )
+        return Skill.from_payload(data["skill"])
+
+    def update_skill(
+        self,
+        tenant_uuid: UUID | str,
+        skill_uuid: UUID | str,
+        changes: dict[str, Any],
+        *,
+        user_uuid: UUID | str | None = None,
+    ) -> Skill:
+        """Change any of a skill's ``SKILL.md`` fields, or its status; its files stay.
+
+        ``changes`` uses the request's own names (``name``, ``description``,
+        ``instructions``, ``license``, ``compatibility``, ``metadata``,
+        ``allowed_tools``, ``disallowed_tools``, ``status``); at least one.
+        """
+        unknown = sorted(set(changes) - set(_SKILL_FIELDS))
+        if unknown:
+            raise ValueError(f"update_skill() does not change {', '.join(unknown)}.")
+        if not changes:
+            raise ValueError("update_skill() needs at least one field to change.")
+        data = self._partner_request(
+            "PATCH", f"{_skills_path(tenant_uuid, user_uuid)}/{skill_uuid}", json=dict(changes)
+        )
+        return Skill.from_payload(data["skill"])
+
+    def replace_skill(
+        self,
+        tenant_uuid: UUID | str,
+        skill_uuid: UUID | str,
+        contents: bytes,
+        *,
+        file_name: str = "skill.zip",
+        user_uuid: UUID | str | None = None,
+    ) -> Skill:
+        """Replace a skill with an uploaded directory: its ``SKILL.md`` and every file.
+
+        The skill keeps its uuid and status; a file the upload does not hold is
+        removed. This is how a changed ``SKILL.md`` reaches the platform.
+        """
+        data = self._partner_upload(
+            "PUT",
+            f"{_skills_path(tenant_uuid, user_uuid)}/{skill_uuid}/archive",
+            contents=contents,
+            file_name=file_name,
+            fields={},
+        )
+        return Skill.from_payload(data["skill"])
+
+    def export_skill(
+        self, tenant_uuid: UUID | str, skill_uuid: UUID | str, *, user_uuid: UUID | str | None = None
+    ) -> bytes:
+        """A skill's whole directory as a zip's bytes."""
+        return self._partner_download(f"{_skills_path(tenant_uuid, user_uuid)}/{skill_uuid}/archive")
+
+    def delete_skill(
+        self, tenant_uuid: UUID | str, skill_uuid: UUID | str, *, user_uuid: UUID | str | None = None
+    ) -> None:
+        """Delete a skill and its files. To keep it but take it out of runs, disable it."""
+        self._partner_request("DELETE", f"{_skills_path(tenant_uuid, user_uuid)}/{skill_uuid}")
+
     def create_identity_provider(
         self,
         *,
@@ -963,6 +1168,53 @@ class IOCloudClient:
             params=params,
             headers=headers,
         )
+        return self._decoded(response)
+
+    def _partner_upload(
+        self,
+        method: str,
+        path: str,
+        *,
+        contents: bytes,
+        file_name: str,
+        fields: dict[str, str],
+    ) -> dict[str, Any]:
+        """A partner request that uploads one file as ``file``, refreshing the token once on a 401."""
+
+        def send(access_token: str) -> dict[str, Any]:
+            response = self._http.request(
+                method,
+                f"{self._base_url}{path}",
+                files={"file": (file_name, contents)},
+                data=fields,
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            return self._decoded(response)
+
+        try:
+            return send(self.issue_partner_token().access_token)
+        except IOCloudAuthenticationError:
+            return send(self.issue_partner_token(force_refresh=True).access_token)
+
+    def _partner_download(self, path: str) -> bytes:
+        """A partner ``GET`` that answers bytes (a skill's zip); an error raises as every request's does."""
+
+        def send(access_token: str) -> bytes:
+            response = self._http.request(
+                "GET", f"{self._base_url}{path}", headers={"Authorization": f"Bearer {access_token}"}
+            )
+            if not response.is_success:
+                self._decoded(response)
+            return response.content
+
+        try:
+            return send(self.issue_partner_token().access_token)
+        except IOCloudAuthenticationError:
+            return send(self.issue_partner_token(force_refresh=True).access_token)
+
+    @staticmethod
+    def _decoded(response: httpx.Response) -> dict[str, Any]:
+        """A response's ``data``, or the platform's error raised: a 401 as authentication, else an API error."""
         body = _json_object(response)
 
         if response.is_success:
@@ -1001,6 +1253,21 @@ def _standing_context_path(
     if user_uuid is None:
         return f"/v1/partner/tenants/{tenant_uuid}/standing-context"
     return f"/v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/standing-context"
+
+
+def _skills_path(tenant_uuid: UUID | str, user_uuid: UUID | str | None) -> str:
+    """The workspace's skills, or the user's own when a user is named."""
+    if user_uuid is None:
+        return f"/v1/partner/tenants/{tenant_uuid}/skills"
+    return f"/v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/skills"
+
+
+def _switch_path(tenant_uuid: UUID | str, user_uuid: UUID | str, kind: str, target: str) -> str:
+    """One switch's path, the target encoded a segment at a time (a server's skill may hold ``/``)."""
+    if kind not in SWITCH_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(SWITCH_KINDS)}.")
+    encoded = "/".join(quote(segment, safe="") for segment in target.strip().split("/"))
+    return f"/v1/partner/tenants/{tenant_uuid}/users/{user_uuid}/switches/{kind}/{encoded}"
 
 
 def _iso_date(value: date | str) -> str:
