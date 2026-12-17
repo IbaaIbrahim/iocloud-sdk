@@ -3,7 +3,7 @@
 All notable SDK changes are documented here. Each ecosystem can be released
 independently, so entries identify the affected packages.
 
-## Unreleased
+## 0.8.0 - 2026-12-17
 
 ### Added — skills, switches and a user's reach (all three packages)
 
