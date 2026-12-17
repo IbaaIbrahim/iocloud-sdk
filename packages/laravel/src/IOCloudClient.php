@@ -6,10 +6,14 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\Response;
+use IOCloud\Laravel\Data\Capabilities;
+use IOCloud\Laravel\Data\CapabilitySwitch;
 use IOCloud\Laravel\Data\FederatedSession;
 use IOCloud\Laravel\Data\IdentityProvider;
 use IOCloud\Laravel\Data\PartnerToken;
 use IOCloud\Laravel\Data\PlanSubscription;
+use IOCloud\Laravel\Data\Skill;
 use IOCloud\Laravel\Data\StandingEntry;
 use IOCloud\Laravel\Data\SubjectTokenClaimNames;
 use IOCloud\Laravel\Data\Tenant;
@@ -48,6 +52,14 @@ final class IOCloudClient
     private const STANDING_ENTRIES_PAGE_SIZE = 100;
 
     private const STANDING_ENTRIES_MAX_PAGES = 50;
+
+    // listSkills() reads the platform's largest page the same way.
+    private const SKILLS_PAGE_SIZE = 100;
+
+    private const SKILLS_MAX_PAGES = 50;
+
+    /** What a user can switch off for themselves: {@see switchOff()}. */
+    public const SWITCH_KINDS = ['mcp_server', 'tool', 'skill'];
 
     private ?PartnerToken $partnerToken = null;
 
@@ -600,6 +612,228 @@ final class IOCloudClient
     }
 
     /**
+     * What one user's chat can reach: the skills their runs can load, the
+     * partner's MCP servers that serve their application, and the active tools
+     * within their reach, each saying whether the user left it on.
+     *
+     * A host's backend reads this on its user's behalf — for a picker behind the
+     * chat's `/` ({@see Capabilities::invocableSkills()}) or a settings page of
+     * switches — so the browser never asks the platform itself. The skills are
+     * named as a run names them: a stored skill's name, or an MCP server's as
+     * `<server>:<skill>`, which is what the chat sends as `invoked_skill`.
+     */
+    public function listCapabilities(string $tenantUuid, string $userUuid): Capabilities
+    {
+        $data = $this->partnerRequest(
+            'GET',
+            "/v1/partner/tenants/{$tenantUuid}/users/{$userUuid}/capabilities",
+            null,
+        );
+
+        return Capabilities::fromPayload($this->array($data['capabilities'] ?? []));
+    }
+
+    /**
+     * Switch an MCP server (every tool of it), a tool or a skill off for one
+     * user's chats. A switch only narrows what the user is offered; switching
+     * off what already is changes nothing.
+     *
+     * `$kind` is `'mcp_server'`, `'tool'` or `'skill'`; `$target` the server's or
+     * the tool's uuid, or the skill's name as {@see listCapabilities()} lists it
+     * (`<server>:<skill>` may hold `/`). A target that names nothing is
+     * `422 SWITCH_TARGET_INVALID`.
+     */
+    public function switchOff(string $tenantUuid, string $userUuid, string $kind, string $target): CapabilitySwitch
+    {
+        $data = $this->partnerRequest('PUT', $this->switchPath($tenantUuid, $userUuid, $kind, $target), null);
+
+        return CapabilitySwitch::fromPayload($this->array($data['switch']));
+    }
+
+    /**
+     * Switch an MCP server, a tool or a skill back on for one user: the
+     * partner's settings and the plans decide again. Switching on what was not
+     * off changes nothing.
+     */
+    public function switchOn(string $tenantUuid, string $userUuid, string $kind, string $target): CapabilitySwitch
+    {
+        $data = $this->partnerRequest('DELETE', $this->switchPath($tenantUuid, $userUuid, $kind, $target), null);
+
+        return CapabilitySwitch::fromPayload($this->array($data['switch']));
+    }
+
+    /**
+     * List a workspace's skills, or one user's own.
+     *
+     * Without `$userUuid` these are the tenant's skills, which every run of its
+     * users sees; with it, that user's own. Disabled skills are included. By
+     * name. Reads every page, 100 at a time, and stops after 50 pages.
+     *
+     * @return list<Skill>
+     */
+    public function listSkills(string $tenantUuid, ?string $userUuid = null): array
+    {
+        $path = $this->skillsPath($tenantUuid, $userUuid);
+        $pageSize = self::SKILLS_PAGE_SIZE;
+
+        $skills = [];
+        for ($page = 0; $page < self::SKILLS_MAX_PAGES; $page++) {
+            $offset = $page * $pageSize;
+            $data = $this->partnerRequest('GET', "{$path}?limit={$pageSize}&offset={$offset}", null);
+
+            $listing = (array) ($data['skills'] ?? []);
+            $items = (array) ($listing['items'] ?? []);
+            foreach ($items as $item) {
+                $skills[] = Skill::fromPayload((array) $item);
+            }
+
+            $total = (int) (((array) ($listing['pagination'] ?? []))['total'] ?? 0);
+            if (count($items) < $pageSize || count($skills) >= $total) {
+                break;
+            }
+        }
+
+        return $skills;
+    }
+
+    /**
+     * Read one skill of a workspace, or of one of its users. Another owner's is
+     * `404 SKILL_NOT_FOUND`, exactly like one that does not exist.
+     */
+    public function getSkill(string $tenantUuid, string $skillUuid, ?string $userUuid = null): Skill
+    {
+        $data = $this->partnerRequest('GET', $this->skillsPath($tenantUuid, $userUuid)."/{$skillUuid}", null);
+
+        return Skill::fromPayload($this->array($data['skill']));
+    }
+
+    /**
+     * Create a skill with no supporting files, from its `SKILL.md` fields.
+     *
+     * Without `$userUuid` it is the workspace's, which every run of its users
+     * sees; with it, that user's own. A name the owner already has is
+     * `409 SKILL_NAME_EXISTS`; a field the Agent Skills specification refuses is
+     * `422` naming it. A skill with files is imported whole: {@see importSkill()}.
+     *
+     * @param array<string, string> $metadata
+     * @param list<string> $allowedTools
+     * @param list<string> $disallowedTools
+     */
+    public function createSkill(
+        string $tenantUuid,
+        string $name,
+        string $description,
+        string $instructions,
+        ?string $userUuid = null,
+        ?string $license = null,
+        ?string $compatibility = null,
+        array $metadata = [],
+        array $allowedTools = [],
+        array $disallowedTools = [],
+        string $status = 'active',
+    ): Skill {
+        $payload = [
+            'name' => $name,
+            'description' => $description,
+            'instructions' => $instructions,
+            'metadata' => (object) $metadata,
+            'allowed_tools' => array_values($allowedTools),
+            'disallowed_tools' => array_values($disallowedTools),
+            'status' => $status,
+        ];
+        if ($license !== null) {
+            $payload['license'] = $license;
+        }
+        if ($compatibility !== null) {
+            $payload['compatibility'] = $compatibility;
+        }
+
+        $data = $this->partnerRequest('POST', $this->skillsPath($tenantUuid, $userUuid), $payload);
+
+        return Skill::fromPayload($this->array($data['skill']));
+    }
+
+    /**
+     * Import a skill from its directory: a zip of the folder, or its `SKILL.md`
+     * alone (`$fileName` ending in `.md`).
+     *
+     * A name the owner already has is `409 SKILL_NAME_EXISTS`: change a skill
+     * that exists with {@see replaceSkill()}. An upload the specification
+     * refuses is `422 SKILL_INVALID` with its reason.
+     */
+    public function importSkill(
+        string $tenantUuid,
+        string $contents,
+        string $fileName = 'skill.zip',
+        ?string $userUuid = null,
+        string $status = 'active',
+    ): Skill {
+        $data = $this->partnerUpload(
+            'POST',
+            $this->skillsPath($tenantUuid, $userUuid).'/import',
+            $contents,
+            $fileName,
+            ['status' => $status],
+        );
+
+        return Skill::fromPayload($this->array($data['skill']));
+    }
+
+    /**
+     * Change any of a skill's `SKILL.md` fields, or its status (`'active'` or
+     * `'disabled'`); its files stay. Only the fields passed are sent.
+     *
+     * @param array<string, mixed> $changes the request's own names: `name`,
+     *   `description`, `instructions`, `license`, `compatibility`, `metadata`,
+     *   `allowed_tools`, `disallowed_tools`, `status`
+     */
+    public function updateSkill(string $tenantUuid, string $skillUuid, array $changes, ?string $userUuid = null): Skill
+    {
+        if ($changes === []) {
+            throw new InvalidArgumentException('updateSkill() needs at least one field to change.');
+        }
+
+        $data = $this->partnerRequest('PATCH', $this->skillsPath($tenantUuid, $userUuid)."/{$skillUuid}", $changes);
+
+        return Skill::fromPayload($this->array($data['skill']));
+    }
+
+    /**
+     * Replace a skill with an uploaded directory: its `SKILL.md` and every file.
+     * The skill keeps its uuid and status; a file the upload does not hold is
+     * removed. This is how a changed `SKILL.md` reaches the platform.
+     */
+    public function replaceSkill(
+        string $tenantUuid,
+        string $skillUuid,
+        string $contents,
+        string $fileName = 'skill.zip',
+        ?string $userUuid = null,
+    ): Skill {
+        $data = $this->partnerUpload(
+            'PUT',
+            $this->skillsPath($tenantUuid, $userUuid)."/{$skillUuid}/archive",
+            $contents,
+            $fileName,
+            [],
+        );
+
+        return Skill::fromPayload($this->array($data['skill']));
+    }
+
+    /** A skill's whole directory as a zip: its folder, `SKILL.md` and every file. */
+    public function exportSkill(string $tenantUuid, string $skillUuid, ?string $userUuid = null): string
+    {
+        return $this->partnerDownload($this->skillsPath($tenantUuid, $userUuid)."/{$skillUuid}/archive");
+    }
+
+    /** Delete a skill and its files. To keep it but take it out of runs, disable it with {@see updateSkill()}. */
+    public function deleteSkill(string $tenantUuid, string $skillUuid, ?string $userUuid = null): void
+    {
+        $this->partnerRequest('DELETE', $this->skillsPath($tenantUuid, $userUuid)."/{$skillUuid}", null);
+    }
+
+    /**
      * Register the partner's own issuer as a trusted identity provider.
      *
      * `$applicationUuid` names the application the provider belongs to: a token
@@ -1000,7 +1234,19 @@ final class IOCloudClient
         }
         // A GET carries no body; sending one is rejected by some proxies.
         $options = $payload === null ? [] : ['json' => $payload];
-        $response = $request->send($method, rtrim($this->baseUrl, '/').$path, $options);
+
+        return $this->decoded($request->send($method, rtrim($this->baseUrl, '/').$path, $options));
+    }
+
+    /**
+     * A response's `data`, or the platform's error raised as an exception: an
+     * {@see IOCloudAuthenticationException} on a 401, else an
+     * {@see IOCloudAPIException}.
+     *
+     * @return array<string, mixed>
+     */
+    private function decoded(Response $response): array
+    {
         $decoded = $response->json();
         $body = is_array($decoded) ? $decoded : [];
 
@@ -1050,6 +1296,75 @@ final class IOCloudClient
         return $userUuid === null
             ? "/v1/partner/tenants/{$tenantUuid}/standing-context"
             : "/v1/partner/tenants/{$tenantUuid}/users/{$userUuid}/standing-context";
+    }
+
+    /** The workspace's skills, or the user's own when a user is named. */
+    private function skillsPath(string $tenantUuid, ?string $userUuid): string
+    {
+        return $userUuid === null
+            ? "/v1/partner/tenants/{$tenantUuid}/skills"
+            : "/v1/partner/tenants/{$tenantUuid}/users/{$userUuid}/skills";
+    }
+
+    /**
+     * One switch's path: the target encoded a segment at a time, since a server's
+     * skill (`<server>:<path>`) may hold `/`, which the platform's route keeps.
+     */
+    private function switchPath(string $tenantUuid, string $userUuid, string $kind, string $target): string
+    {
+        if (! in_array($kind, self::SWITCH_KINDS, true)) {
+            throw new InvalidArgumentException('$kind must be one of '.implode(', ', self::SWITCH_KINDS).'.');
+        }
+        $segments = array_map('rawurlencode', explode('/', trim($target)));
+
+        return "/v1/partner/tenants/{$tenantUuid}/users/{$userUuid}/switches/{$kind}/".implode('/', $segments);
+    }
+
+    /**
+     * A partner request that uploads one file as `file`, with `$fields` beside it,
+     * refreshing the partner token once on a 401.
+     *
+     * @param array<string, string> $fields
+     * @return array<string, mixed>
+     */
+    private function partnerUpload(string $method, string $path, string $contents, string $fileName, array $fields): array
+    {
+        $send = function (string $accessToken) use ($method, $path, $contents, $fileName, $fields): array {
+            // The attached file joins the form only through a `multipart` option.
+            $request = $this->http->timeout($this->timeout)->acceptJson()->withToken($accessToken)
+                ->attach('file', $contents, $fileName);
+
+            return $this->decoded($request->send($method, rtrim($this->baseUrl, '/').$path, ['multipart' => $fields]));
+        };
+
+        try {
+            return $send($this->issuePartnerToken()->accessToken);
+        } catch (IOCloudAuthenticationException) {
+            return $send($this->issuePartnerToken(true)->accessToken);
+        }
+    }
+
+    /**
+     * A partner `GET` that answers bytes (a skill's zip), refreshing the partner
+     * token once on a 401; an error raises as every request's does.
+     */
+    private function partnerDownload(string $path): string
+    {
+        $send = function (string $accessToken) use ($path): string {
+            $response = $this->http->timeout($this->timeout)->withToken($accessToken)
+                ->get(rtrim($this->baseUrl, '/').$path);
+            if (! $response->successful()) {
+                $this->decoded($response);
+            }
+
+            return $response->body();
+        };
+
+        try {
+            return $send($this->issuePartnerToken()->accessToken);
+        } catch (IOCloudAuthenticationException) {
+            return $send($this->issuePartnerToken(true)->accessToken);
+        }
     }
 
     /** A calendar day as the platform takes it, `Y-m-d`. */

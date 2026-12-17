@@ -37,6 +37,10 @@ All clients implement:
   to particular tenant plans, and grant them (see below);
 - standing context: the instructions and memories the assistant is told in
   every conversation, for a whole workspace or one of its users (see below);
+- skills, switches and a user's reach: a workspace's and a user's skills
+  (import, replace, export), what one user's chat can reach for a skill
+  picker, and the MCP servers, tools and skills that user switched off (see
+  below);
 - federation: RSA keypair generation, the JWKS document, subject-token signing,
   identity-provider registration, and the RFC 8693 token exchange, including
   tenants created at their first login (see below);
@@ -287,6 +291,79 @@ The Node and Laravel packages expose the same five calls
 (`listStandingEntries`, `getStandingEntry`, `createStandingEntry`,
 `updateStandingEntry`, `deleteStandingEntry`) with an optional `userUuid`, and
 the same `StandingEntry`.
+
+## Skills, switches and what a user's chat can reach
+
+A **skill** is an Agent Skills directory stored on the platform: a `SKILL.md`
+(name, description, instructions and optional fields) and supporting files.
+Runs list the skills their user can reach, and the model loads one when a
+request matches; a user can also pick one in the chat, which the platform loads
+before the model's first step (AI-EcoSystem ADR-024 §7, amendment of
+2026-12-17). Like standing context, a skill belongs to the **workspace** (every
+run of the tenant's users sees it) or to one **user** (only theirs). Your
+backend manages both with the partner token; leave the user out for the
+workspace's, or name one for theirs.
+
+```python
+skill = client.create_skill(
+    tenant.uuid,
+    user_uuid=user.uuid,                    # that user's own skill
+    name="weekly-report",
+    description="Writes the weekly report from the site's results.",
+    instructions="# Weekly report\n\n1. Read the results.\n2. Write the report.\n",
+)
+with open("weekly-report.zip", "rb") as archive:
+    imported = client.import_skill(tenant.uuid, archive.read(), file_name="weekly-report.zip")
+
+client.list_skills(tenant.uuid)                       # the workspace's, disabled ones too
+client.update_skill(tenant.uuid, imported.uuid, {"status": "disabled"})
+client.replace_skill(tenant.uuid, imported.uuid, new_zip_bytes)   # a changed SKILL.md
+zip_bytes = client.export_skill(tenant.uuid, imported.uuid)
+client.delete_skill(tenant.uuid, imported.uuid)
+```
+
+A second import of a name the owner already has is `409 SKILL_NAME_EXISTS`:
+change a skill that exists with `replace_skill` (its whole directory) or
+`update_skill` (its fields, its files kept).
+
+**What a user's chat can reach** is one call, for a picker behind the chat's
+`/` or a settings page:
+
+```python
+capabilities = client.list_capabilities(tenant.uuid, user.uuid)
+for skill in capabilities.invocable_skills():     # what a picker offers
+    print(skill.name, skill.source, skill.description)
+capabilities.mcp_servers                          # your servers for their application
+capabilities.tools                                # the tools within their reach
+```
+
+A skill's `name` is how a run names it: a stored skill's name, or an MCP
+server's as `<server>:<skill>`. That is what the chat sends to invoke it.
+`user_invocable` and `model_invocable` come from the skill's `SKILL.md`
+(`user-invocable: false`, `disable-model-invocation: true`); `enabled` says the
+user left it on. A tool listed may still not be offered to a run: the plans and
+your setting on a server's tool decide that.
+
+**A user switches things off for themselves**, from your settings page, with
+your backend making the call. A switch only narrows what they are offered:
+
+```python
+client.switch_off(tenant.uuid, user.uuid, kind="mcp_server", target=str(server.uuid))
+client.switch_off(tenant.uuid, user.uuid, kind="skill", target="crm:refunds")
+client.switch_on(tenant.uuid, user.uuid, kind="skill", target="crm:refunds")
+```
+
+`kind` is `mcp_server` (every tool of the server), `tool` or `skill`; `target`
+the server's or the tool's uuid, or the skill's name as `list_capabilities`
+lists it. Both calls are idempotent. A target that names nothing is
+`422 SWITCH_TARGET_INVALID`.
+
+The Node and Laravel packages expose the same calls (`listCapabilities`,
+`switchOff`, `switchOn`, `listSkills`, `getSkill`, `createSkill`,
+`importSkill`, `updateSkill`, `replaceSkill`, `exportSkill`, `deleteSkill`),
+the skill calls with an optional `userUuid`. Node's `updateSkill` takes the
+fields by their camelCase names; Python's and Laravel's take the request's own
+names in one `changes` map.
 
 ## Federation in one page
 
