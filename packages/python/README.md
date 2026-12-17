@@ -157,6 +157,32 @@ except IOCloudAPIError as error:
 `TENANT_NOT_FOUND` (not one of your tenants) or `USER_NOT_FOUND` (not a user of
 that tenant). See [Standing context](../../README.md#standing-context).
 
+## Skills, switches and what a user's chat can reach
+
+A skill is an Agent Skills directory the platform stores: a workspace's, which
+every run of the tenant's users sees, or one user's own. Leave `user_uuid` out
+for the workspace's; pass it for that user's. A user's backend settings page can
+also switch MCP servers, tools and skills off for that user:
+
+```python
+capabilities = client.list_capabilities(tenant.uuid, user.uuid)
+picker = capabilities.invocable_skills()          # what a "/" picker offers
+
+client.switch_off(tenant.uuid, user.uuid, kind="skill", target="crm:refunds")
+client.switch_on(tenant.uuid, user.uuid, kind="skill", target="crm:refunds")
+
+skill = client.import_skill(tenant.uuid, zip_bytes, file_name="report.zip", user_uuid=user.uuid)
+client.update_skill(tenant.uuid, skill.uuid, {"status": "disabled"}, user_uuid=user.uuid)
+client.replace_skill(tenant.uuid, skill.uuid, new_zip_bytes, user_uuid=user.uuid)
+zip_bytes = client.export_skill(tenant.uuid, skill.uuid, user_uuid=user.uuid)
+client.delete_skill(tenant.uuid, skill.uuid, user_uuid=user.uuid)
+```
+
+`kind` is one of `SWITCH_KINDS`; another raises `ValueError` before any
+request. `update_skill` takes the request's own field names and raises
+`ValueError` for none or for one it does not know. See
+[Skills, switches and what a user's chat can reach](../../README.md#skills-switches-and-what-a-users-chat-can-reach).
+
 ## Federation: signing your users into IOCloud
 
 Federating means your application acts as a small OIDC issuer — it signs a

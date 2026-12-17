@@ -18,12 +18,20 @@ from .exceptions import (
     IOCloudTokenExchangeError,
 )
 from .models import (
+    SWITCH_KINDS,
+    Capabilities,
+    CapabilitySwitch,
     FederatedSession,
     IdentityProvider,
     PartnerToken,
     PlanSubscription,
     ProvisionedBalance,
     ProvisionedTopup,
+    ReachableServer,
+    ReachableSkill,
+    ReachableTool,
+    Skill,
+    SkillFile,
     StandingEntry,
     SubjectTokenClaimNames,
     Tenant,
@@ -40,6 +48,8 @@ from .models import (
 )
 
 __all__ = [
+    "Capabilities",
+    "CapabilitySwitch",
     "FederatedSession",
     "IOCloudAPIError",
     "IOCloudAuthenticationError",
@@ -53,6 +63,12 @@ __all__ = [
     "PlanSubscription",
     "ProvisionedBalance",
     "ProvisionedTopup",
+    "ReachableServer",
+    "ReachableSkill",
+    "ReachableTool",
+    "SWITCH_KINDS",
+    "Skill",
+    "SkillFile",
     "StandingEntry",
     "SubjectTokenClaimNames",
     "TOKEN_EXCHANGE_GRANT_TYPE",

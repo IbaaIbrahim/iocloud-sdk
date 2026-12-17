@@ -121,6 +121,48 @@ try {
 `TENANT_NOT_FOUND` (not one of your tenants) or `USER_NOT_FOUND` (not a user of
 that tenant). See [Standing context](../../README.md#standing-context).
 
+## Skills, switches and what a user's chat can reach
+
+A skill is an Agent Skills directory the platform stores: a workspace's, which
+every run of the tenant's users sees, or one user's own. Leave `userUuid` out
+for the workspace's; pass it for that user's. A user's backend settings page can
+also switch MCP servers, tools and skills off for that user. Every call uses
+the partner token:
+
+```php
+use IOCloud\Laravel\Facades\IOCloud;
+
+$capabilities = IOCloud::listCapabilities(tenantUuid: $tenant->uuid, userUuid: $user->uuid);
+$picker = $capabilities->invocableSkills();     // what a "/" picker offers: ReachableSkill[]
+$capabilities->mcpServers;                       // ReachableServer[]
+$capabilities->tools;                            // ReachableTool[]
+
+IOCloud::switchOff(tenantUuid: $tenant->uuid, userUuid: $user->uuid, kind: 'skill', target: 'crm:refunds');
+IOCloud::switchOn(tenantUuid: $tenant->uuid, userUuid: $user->uuid, kind: 'skill', target: 'crm:refunds');
+
+$skill = IOCloud::importSkill(
+    tenantUuid: $tenant->uuid,
+    contents: $request->file('skill')->get(),    // a zip of the directory, or SKILL.md alone
+    fileName: $request->file('skill')->getClientOriginalName(),
+    userUuid: $user->uuid,
+);
+$skills = IOCloud::listSkills(tenantUuid: $tenant->uuid);          // the workspace's, disabled too
+IOCloud::updateSkill(tenantUuid: $tenant->uuid, skillUuid: $skill->uuid, changes: ['status' => 'disabled']);
+IOCloud::replaceSkill(tenantUuid: $tenant->uuid, skillUuid: $skill->uuid, contents: $zip);
+$zip = IOCloud::exportSkill(tenantUuid: $tenant->uuid, skillUuid: $skill->uuid);
+IOCloud::deleteSkill(tenantUuid: $tenant->uuid, skillUuid: $skill->uuid);
+```
+
+`kind` is one of `IOCloudClient::SWITCH_KINDS` (`'mcp_server'`, `'tool'`,
+`'skill'`); another throws `InvalidArgumentException` before any request. The
+target is a server's or a tool's uuid, or a skill's `name` as
+`listCapabilities()` lists it, encoded a segment at a time. `updateSkill()`
+takes the request's own field names (`name`, `description`, `instructions`,
+`license`, `compatibility`, `metadata`, `allowed_tools`, `disallowed_tools`,
+`status`) and throws on an empty `$changes`. A second import of a name the
+owner has is `409 SKILL_NAME_EXISTS`: replace that skill instead. See
+[Skills, switches and what a user's chat can reach](../../README.md#skills-switches-and-what-a-users-chat-can-reach).
+
 ## Federation: signing your users into IOCloud
 
 Federating means your application acts as a small OIDC issuer — it signs a

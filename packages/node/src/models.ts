@@ -539,3 +539,155 @@ export interface UpdateStandingEntryInput extends StandingEntryInput {
   /** `"retired"` stops the entry being told; `"active"` brings it back. */
   status?: StandingEntryStatus | undefined;
 }
+
+/** What a user can switch off for themselves (platform ADR-024 §7, 2026-12-17). */
+export type SwitchKind = "mcp_server" | "tool" | "skill";
+
+/**
+ * One skill a user's chat runs can load. `name` is how a run and a typed
+ * `/name` name it: a stored skill's name, or an MCP server's as
+ * `<server>:<skill>`. `source` is `"mine"` for the user's own skill and
+ * `"system"` for one given to them. A picker shows the skills that are
+ * `userInvocable` and `enabled`.
+ */
+export interface ReachableSkill {
+  name: string;
+  description: string;
+  scope: "platform" | "partner" | "tenant" | "user" | "mcp_server";
+  source: "mine" | "system";
+  userInvocable: boolean;
+  modelInvocable: boolean;
+  enabled: boolean;
+  server: string | null;
+}
+
+/** One of the partner's MCP servers that serves the user's application. */
+export interface ReachableServer {
+  uuid: string;
+  name: string;
+  enabled: boolean;
+}
+
+/**
+ * One active tool within the user's reach. A tool listed may still not be
+ * offered to a run: the plans and the partner's setting decide that.
+ */
+export interface ReachableTool {
+  uuid: string;
+  slug: string;
+  name: string;
+  /** Its first 500 characters. */
+  description: string;
+  enabled: boolean;
+  server: string | null;
+  serverUuid: string | null;
+}
+
+/** What one user's chat can reach, each item saying whether the user left it on. */
+export interface Capabilities {
+  skills: ReachableSkill[];
+  mcpServers: ReachableServer[];
+  tools: ReachableTool[];
+}
+
+/** One switch as it now stands, its target as the platform stored it. */
+export interface CapabilitySwitch {
+  kind: SwitchKind;
+  target: string;
+  enabled: boolean;
+}
+
+/** One user of one of the partner's tenants, each by the partner's id or the uuid. */
+export interface UserReachInput {
+  tenantUuid: string;
+  userUuid: string;
+}
+
+export interface SwitchInput extends UserReachInput {
+  kind: SwitchKind;
+  /** A server's or a tool's uuid, or a skill's name as `listCapabilities` lists it. */
+  target: string;
+}
+
+/** One of a skill's supporting files, never its bytes. */
+export interface SkillFile {
+  path: string;
+  size: number;
+  sha256: string;
+  mediaType: string;
+}
+
+/**
+ * An Agent Skills directory stored on the platform. `scope` is `"tenant"` for a
+ * workspace's skill and `"user"` for one user's own; `instructions` is the
+ * `SKILL.md` body; `frontmatter` every other `SKILL.md` field.
+ */
+export interface Skill {
+  uuid: string;
+  scope: string;
+  name: string;
+  description: string;
+  instructions: string;
+  license: string | null;
+  compatibility: string | null;
+  metadata: Record<string, string>;
+  allowedTools: string[];
+  disallowedTools: string[];
+  frontmatter: Record<string, unknown>;
+  status: "active" | "disabled";
+  applicationUuid: string | null;
+  files: SkillFile[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Whose skills a call manages: a tenant's (the workspace's), or, with `userUuid`, one user's own. */
+export interface SkillOwnerInput {
+  tenantUuid: string;
+  /** Omit (or null) for the workspace's skills. */
+  userUuid?: string | null;
+}
+
+export interface SkillInput extends SkillOwnerInput {
+  skillUuid: string;
+}
+
+export interface CreateSkillInput extends SkillOwnerInput {
+  name: string;
+  description: string;
+  instructions: string;
+  license?: string | null;
+  compatibility?: string | null;
+  metadata?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  status?: "active" | "disabled";
+}
+
+/** A skill's directory as a zip, or its `SKILL.md` alone (a `fileName` ending in `.md`). */
+export type SkillUpload = Uint8Array | ArrayBuffer | string;
+
+export interface ImportSkillInput extends SkillOwnerInput {
+  contents: SkillUpload;
+  /** Defaults to `skill.zip`. */
+  fileName?: string;
+  status?: "active" | "disabled";
+}
+
+export interface ReplaceSkillInput extends SkillInput {
+  contents: SkillUpload;
+  /** Defaults to `skill.zip`. */
+  fileName?: string;
+}
+
+export interface UpdateSkillInput extends SkillInput {
+  name?: string;
+  description?: string;
+  instructions?: string;
+  license?: string | null;
+  compatibility?: string | null;
+  metadata?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  status?: "active" | "disabled";
+}
