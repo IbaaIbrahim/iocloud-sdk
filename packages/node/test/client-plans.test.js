@@ -73,6 +73,23 @@ function client(fetch) {
   });
 }
 
+test("a tenant plan reads its weights, and none from an older platform", async () => {
+  const toolUuid = "3f1b1f70-0000-4000-8000-00000000000b";
+  const weights = [
+    { tool_uuid: null, tool_slug: null, tool_name: null, weight: 1.5 },
+    { tool_uuid: toolUuid, tool_slug: "research_web", tool_name: "Research web", weight: 2 },
+  ];
+  const { fetch } = partnerFetch(() => planList([{ ...TENANT_PLAN, weights }, TENANT_PLAN]));
+
+  const [weighed, older] = await client(fetch).listTenantPlans();
+
+  assert.deepEqual(weighed.weights, [
+    { toolUuid: null, toolSlug: null, toolName: null, weight: 1.5 },
+    { toolUuid, toolSlug: "research_web", toolName: "Research web", weight: 2 },
+  ]);
+  assert.deepEqual(older.weights, []);
+});
+
 test("lists tenant plans from the paginated envelope", async () => {
   const { fetch, seen } = partnerFetch(() =>
     Response.json({

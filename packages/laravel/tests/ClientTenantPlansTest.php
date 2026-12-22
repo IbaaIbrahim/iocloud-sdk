@@ -3,6 +3,7 @@
 namespace IOCloud\Laravel\Tests;
 
 use Illuminate\Support\Facades\Http;
+use IOCloud\Laravel\Data\PlanWeight;
 use IOCloud\Laravel\Data\TenantPlan;
 use IOCloud\Laravel\IOCloudClient;
 
@@ -116,6 +117,26 @@ final class ClientTenantPlansTest extends TestCase
         ]);
 
         $this->assertSame('Growth-2026', $plans[0]->planCode);
+    }
+
+    public function test_a_tenant_plan_reads_its_weights(): void
+    {
+        $toolUuid = '3f1b1f70-0000-4000-8000-00000000000b';
+        $weights = [
+            ['tool_uuid' => null, 'tool_slug' => null, 'tool_name' => null, 'weight' => 1.5],
+            ['tool_uuid' => $toolUuid, 'tool_slug' => 'research_web', 'tool_name' => 'Research web', 'weight' => 2],
+        ];
+
+        [$weighed, $older] = $this->listPlans([
+            array_merge($this->planPayload(), ['weights' => $weights]),
+            $this->planPayload(),
+        ]);
+
+        $this->assertEquals([
+            new PlanWeight(null, null, null, 1.5),
+            new PlanWeight($toolUuid, 'research_web', 'Research web', 2.0),
+        ], $weighed->weights);
+        $this->assertSame([], $older->weights);
     }
 
     public function test_a_plan_without_a_plan_code_reads_as_null(): void
