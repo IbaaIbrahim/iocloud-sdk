@@ -58,6 +58,7 @@ export type {
   ListStandingEntriesInput,
   PartnerToken,
   PlanSubscription,
+  PlanWeight,
   ProvisionedBalance,
   ProvisionedCap,
   ProvisionedTopup,
