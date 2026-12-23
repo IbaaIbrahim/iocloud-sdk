@@ -40,6 +40,7 @@ import type {
   ListStandingEntriesInput,
   PartnerToken,
   PlanSubscription,
+  PlanWeight,
   ProvisionedBalance,
   ProvisionedTopup,
   SetTenantExternalIdInput,
@@ -1068,6 +1069,17 @@ function parseTenantPlan(payload: JsonObject): TenantPlan {
     userCreditsCap: integer(payload.user_credits_cap),
     userTpm: integer(payload.user_tpm),
     userRpm: integer(payload.user_rpm),
+    // Absent from a platform that predates weights.
+    weights: array(payload.weights ?? []).map((item) => parsePlanWeight(record(item))),
+  };
+}
+
+function parsePlanWeight(payload: JsonObject): PlanWeight {
+  return {
+    toolUuid: nullableString(payload.tool_uuid),
+    toolSlug: nullableString(payload.tool_slug),
+    toolName: nullableString(payload.tool_name),
+    weight: number(payload.weight),
   };
 }
 
@@ -1444,6 +1456,14 @@ function string(value: unknown): string {
 /** A nullable string field: `null` when the response sends null or omits it. */
 function nullableString(value: unknown): string | null {
   return value === null || value === undefined ? null : string(value);
+}
+
+/** A number that may have a fraction, as a weight does. */
+function number(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new TypeError("IOCloud API returned an unexpected response shape");
+  }
+  return value;
 }
 
 function integer(value: unknown): number {

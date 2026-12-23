@@ -3,6 +3,28 @@
 All notable SDK changes are documented here. Each ecosystem can be released
 independently, so entries identify the affected packages.
 
+## Unreleased
+
+### Added — a tenant plan's weights (all three packages)
+
+- `TenantPlan`, which `listTenantPlans` returns, gains `weights`: what a step
+  costs a tenant's allowance, as a multiple of what you pay for it, for the
+  agent's LLM calls and for each tool the plan weighs (`PlanWeight`;
+  AI-EcoSystem ADR-005, amendment of 2026-12-22). Empty from a platform that
+  predates it. It is set in the Admin Dashboard or with the plan routes of the
+  partner API; the SDKs only read it.
+
+### Changed — what a credit is worth (documentation only)
+
+- The same amendment makes a credit worth a fixed US$0.01 of what the model
+  providers charge (a deployment can set another value), where it was a number
+  of tokens. Every amount these packages send or return (a plan's credits and
+  caps, a package's, a purchase's, a provisioned pool's) is still a whole number
+  of credits, but a credit now buys about 50 times more. **Divide the amounts
+  your code sends** (`createTopupPackage`, `updateTopupPackage`) by 50 when the
+  platform is upgraded. The platform does not convert plans and packages it
+  already holds: check yours in the Admin Dashboard.
+
 ## 0.8.0 - 2026-12-17
 
 ### Added — skills, switches and a user's reach (all three packages)

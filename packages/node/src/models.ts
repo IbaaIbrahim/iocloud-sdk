@@ -279,6 +279,18 @@ export interface UpdateUserStatusInput {
 }
 
 /**
+ * What one kind of step costs a tenant's allowance under its plan: a step takes
+ * what the partner pays for it times `weight`, and the partner's own bill does
+ * not change. All three `tool*` fields are null for the agent's own LLM calls.
+ */
+export interface PlanWeight {
+  toolUuid: string | null;
+  toolSlug: string | null;
+  toolName: string | null;
+  weight: number;
+}
+
+/**
  * A plan the partner offers its own tenants.
  *
  * `credits` is the tenant's included balance and `userCreditsCap` the per-user
@@ -302,6 +314,11 @@ export interface TenantPlan {
   userCreditsCap: number;
   userTpm: number;
   userRpm: number;
+  /**
+   * The LLM calls' weight and that of each tool the plan weighs; a tool it does
+   * not name weighs 1. Empty from a platform that predates weights.
+   */
+  weights: PlanWeight[];
 }
 
 /**
