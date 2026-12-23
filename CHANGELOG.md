@@ -3,7 +3,7 @@
 All notable SDK changes are documented here. Each ecosystem can be released
 independently, so entries identify the affected packages.
 
-## Unreleased
+## 0.9.0 - 2026-12-23
 
 ### Added — a tenant plan's weights (all three packages)
 
