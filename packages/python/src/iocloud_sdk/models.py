@@ -336,6 +336,31 @@ class FederatedSession:
 
 
 @dataclass(frozen=True, slots=True)
+class PlanWeight:
+    """What one kind of step costs a tenant's allowance under its plan.
+
+    A step takes what the partner pays for it times ``weight`` from the tenant's
+    and the user's allowance; the partner's own bill does not change. All three
+    ``tool_*`` fields are ``None`` for the agent's own LLM calls.
+    """
+
+    tool_uuid: UUID | None
+    tool_slug: str | None
+    tool_name: str | None
+    weight: float
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PlanWeight":
+        tool_uuid = payload.get("tool_uuid")
+        return cls(
+            tool_uuid=UUID(str(tool_uuid)) if tool_uuid is not None else None,
+            tool_slug=payload.get("tool_slug"),
+            tool_name=payload.get("tool_name"),
+            weight=float(payload["weight"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class TenantPlan:
     """A plan the partner offers its own tenants.
 
@@ -347,6 +372,9 @@ class TenantPlan:
     tenant plans and matched exactly: a :class:`TenantProfile` names the plan
     its tenant is created on by it. It is set in the Admin Dashboard or the
     partner plan API, and is ``None`` for a plan without one.
+
+    ``weights`` holds the LLM calls' weight and that of each tool the plan
+    weighs; a tool it does not name weighs 1. Set where the code is.
     """
 
     uuid: UUID
@@ -362,6 +390,8 @@ class TenantPlan:
     # Last and defaulted so that code building a plan itself, such as a test
     # double, keeps working. None from a platform that predates it.
     plan_code: str | None = None
+    # Empty from a platform that predates it.
+    weights: tuple[PlanWeight, ...] = ()
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "TenantPlan":
@@ -378,6 +408,7 @@ class TenantPlan:
             user_credits_cap=int(payload["user_credits_cap"]),
             user_tpm=int(payload["user_tpm"]),
             user_rpm=int(payload["user_rpm"]),
+            weights=tuple(PlanWeight.from_payload(item) for item in payload.get("weights", [])),
         )
 
 

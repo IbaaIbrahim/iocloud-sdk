@@ -1416,6 +1416,27 @@ components:
           description: Per-user share of the balance, one cap row per active user.
         user_tpm: { type: integer, minimum: 1 }
         user_rpm: { type: integer, minimum: 1 }
+        weights:
+          type: array
+          description: >-
+            The weight of the agent's LLM calls, then of each tool the plan
+            weighs; a tool it does not name weighs 1. Set in the Admin
+            Dashboard, or with the plan routes named under plan_code. Absent
+            from a platform that predates weights, which the SDKs read as an
+            empty list.
+          items: { $ref: '#/components/schemas/PlanWeight' }
+    PlanWeight:
+      type: object
+      required: [tool_uuid, tool_slug, tool_name, weight]
+      description: >-
+        What one kind of step costs a tenant's allowance: what the partner pays
+        for it times weight. The partner's own bill does not change. The three
+        tool members are null for the agent's own LLM calls.
+      properties:
+        tool_uuid: { type: string, format: uuid, nullable: true }
+        tool_slug: { type: string, nullable: true }
+        tool_name: { type: string, nullable: true }
+        weight: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 999.99 }
     TenantPlanListResponse:
       type: object
       required: [data]

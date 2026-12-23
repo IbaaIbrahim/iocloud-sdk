@@ -12,9 +12,13 @@ namespace IOCloud\Laravel\Data;
  * plans and matched exactly: a {@see TenantProfile} names the plan its tenant
  * is created on by it. It is set in the Admin Dashboard or the partner plan
  * API, and is null for a plan without one.
+ *
+ * `weights` holds the LLM calls' weight and that of each tool the plan weighs; a
+ * tool it does not name weighs 1. Set where the code is.
  */
 final readonly class TenantPlan
 {
+    /** @param list<PlanWeight> $weights Empty from a platform that predates them. */
     public function __construct(
         public string $uuid,
         public string $name,
@@ -30,6 +34,7 @@ final readonly class TenantPlan
         // code that builds a plan positionally. Null from a platform that
         // predates it.
         public ?string $planCode = null,
+        public array $weights = [],
     ) {
     }
 
@@ -50,6 +55,10 @@ final readonly class TenantPlan
             userTpm: (int) $payload['user_tpm'],
             userRpm: (int) $payload['user_rpm'],
             planCode: $planCode === null ? null : (string) $planCode,
+            weights: array_map(
+                static fn (array $weight): PlanWeight => PlanWeight::fromPayload($weight),
+                array_values((array) ($payload['weights'] ?? [])),
+            ),
         );
     }
 }

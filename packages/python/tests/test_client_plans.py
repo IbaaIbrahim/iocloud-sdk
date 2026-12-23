@@ -1,8 +1,9 @@
 import unittest
+from uuid import UUID
 
 import httpx
 
-from iocloud_sdk import IOCloudClient, TenantPlan
+from iocloud_sdk import IOCloudClient, PlanWeight, TenantPlan
 
 _PARTNER_TOKEN = {
     "data": {
@@ -127,6 +128,22 @@ class TenantPlanTests(unittest.TestCase):
         plans = _list_tenant_plans([{**_TENANT_PLAN, "plan_code": "Growth-2026"}])
 
         self.assertEqual(plans[0].plan_code, "Growth-2026")
+
+    def test_a_tenant_plan_reads_its_weights(self) -> None:
+        tool_uuid = "3f1b1f70-0000-4000-8000-00000000000b"
+        llm = {"tool_uuid": None, "tool_slug": None, "tool_name": None, "weight": 1.5}
+        tool = {"tool_uuid": tool_uuid, "tool_slug": "research_web", "tool_name": "Research web", "weight": 2}
+
+        weighed, older = _list_tenant_plans([{**_TENANT_PLAN, "weights": [llm, tool]}, _TENANT_PLAN])
+
+        self.assertEqual(
+            weighed.weights,
+            (
+                PlanWeight(tool_uuid=None, tool_slug=None, tool_name=None, weight=1.5),
+                PlanWeight(UUID(tool_uuid), "research_web", "Research web", 2.0),
+            ),
+        )
+        self.assertEqual(older.weights, ())
 
     def test_a_plan_without_a_plan_code_reads_as_none(self) -> None:
         # Null from a plan that has none; absent from an older platform.
